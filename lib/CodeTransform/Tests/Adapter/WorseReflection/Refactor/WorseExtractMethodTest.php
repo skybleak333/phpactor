@@ -50,6 +50,9 @@ class WorseExtractMethodTest extends WorseTestCase
         yield 'replacement indentation is preserved' => ['extractMethod12.test'];
         yield 'only considers selection content for return vars' => ['extractMethod13.test'];
         yield 'return mutated primative' => ['extractMethod14.test'];
+        yield 'return variable changed by a compound assignment' => ['extractMethod37.test'];
+        yield 'return variables changed in a loop' => ['extractMethod38.test'];
+        yield 'return variable defined by reference' => ['extractMethod39.test'];
         yield 'imports classes' => ['extractMethod15.test'];
         yield 'adds return type for scalar' => ['extractMethod16.test'];
         yield 'adds return type for nullable scalar' => ['extractMethod16A.test'];

@@ -9,6 +9,16 @@ use Microsoft\PhpParser\Node;
 use Microsoft\PhpParser\Node\CatchClause;
 use Microsoft\PhpParser\Node\Expression\AnonymousFunctionCreationExpression;
 use Microsoft\PhpParser\Node\Expression\ArrowFunctionCreationExpression;
+use Microsoft\PhpParser\Node\Expression\ArrayCreationExpression;
+use Microsoft\PhpParser\Node\Expression\AssignmentExpression;
+use Microsoft\PhpParser\Node\Expression\BinaryExpression;
+use Microsoft\PhpParser\Node\Expression\ListIntrinsicExpression;
+use Microsoft\PhpParser\Node\Expression\PostfixUpdateExpression;
+use Microsoft\PhpParser\Node\Expression\PrefixUpdateExpression;
+use Microsoft\PhpParser\Node\Expression\SubscriptExpression;
+use Microsoft\PhpParser\Node\Expression\Variable as ParserVariable;
+use Microsoft\PhpParser\Node\ForeachKey;
+use Microsoft\PhpParser\Node\ForeachValue;
 use Microsoft\PhpParser\Node\MethodDeclaration;
 use Microsoft\PhpParser\Node\Parameter;
 use Microsoft\PhpParser\Node\SourceFileNode;
@@ -21,6 +31,7 @@ use Phpactor\TextDocument\TextDocumentUri;
 use Phpactor\TextDocument\TextEdit;
 use Phpactor\WorseReflection\Reflector;
 use Phpactor\WorseReflection\Core\AstProvider;
+use Phpactor\WorseReflection\Core\TypeFactory;
 use Phpactor\CodeBuilder\Domain\BuilderFactory;
 use Microsoft\PhpParser\TokenKind;
 use Phpactor\WorseReflection\Core\Inference\Assignments;
@@ -36,6 +47,22 @@ use function prev;
 
 class WorseExtractMethod implements ExtractMethod
 {
+    private const COMPOUND_ASSIGNMENTS = [
+        TokenKind::AmpersandEqualsToken,
+        TokenKind::AsteriskAsteriskEqualsToken,
+        TokenKind::AsteriskEqualsToken,
+        TokenKind::BarEqualsToken,
+        TokenKind::CaretEqualsToken,
+        TokenKind::DotEqualsToken,
+        TokenKind::GreaterThanGreaterThanEqualsToken,
+        TokenKind::LessThanLessThanEqualsToken,
+        TokenKind::MinusEqualsToken,
+        TokenKind::PercentEqualsToken,
+        TokenKind::PlusEqualsToken,
+        TokenKind::QuestionQuestionEqualsToken,
+        TokenKind::SlashEqualsToken,
+    ];
+
     public function __construct(
         private Reflector $reflector,
         private BuilderFactory $factory,
@@ -139,12 +166,11 @@ class WorseExtractMethod implements ExtractMethod
         $parameterVariables = $this->parameterVariables($locals->lessThan($offsetStart), $selection, $offsetStart);
         $args = $this->addParametersAndGetArgs($parameterVariables, $methodBuilder, $builder);
 
-        $returnVariables = $this->returnVariables($locals, $reflectionMethod, $source, $offsetStart, $offsetEnd);
+        $returnVariables = $this->returnVariables($locals, $reflectionMethod, $source, $selection, $offsetStart, $offsetEnd);
 
         $returnAssignment = $this->addReturnAndGetAssignment(
             $returnVariables,
-            $methodBuilder,
-            $args
+            $methodBuilder
         );
 
         $prototype = $builder->build();
@@ -187,12 +213,13 @@ class WorseExtractMethod implements ExtractMethod
         Assignments $locals,
         ReflectionMethod $reflectionMethod,
         string $source,
+        string $selection,
         int $offsetStart,
         int $offsetEnd
     ): array {
         // variables that are:
         //
-        // - defined in the selection
+        // - defined or changed in the selection
         // - and used in the parent scope
         // - after the end offset
         $tailDependencies = $this->variableNames(
@@ -203,19 +230,52 @@ class WorseExtractMethod implements ExtractMethod
             )
         );
 
+        $usedVariables = $this->variableNames($selection);
+        $changedVariables = $this->changedVariableNames($this->parseSelection($selection));
+
         $returnVariables = [];
         foreach ($tailDependencies as $variable) {
-            $variables = $locals->byName($variable)
-                ->assignmentsOnly()
-                ->lessThanOrEqualTo($offsetEnd)
-                ->greaterThanOrEqualTo($offsetStart);
+            $variables = $locals->byName($variable)->lessThanOrEqualTo($offsetEnd);
 
-            if ($variables->count()) {
-                $returnVariables[$variable] = $variables->last();
+            // a variable that was not defined before has to be defined by the
+            // selection (e.g. the matches of preg_match)
+            $isNew = in_array($variable, $usedVariables, true) && $variables->lessThan($offsetStart)->count() === 0;
+
+            if ($isNew || in_array($variable, $changedVariables, true)) {
+                $returnVariables[$variable] = $variables->count() ? $variables->last() : new Variable($variable, $offsetEnd, TypeFactory::unknown());
             }
         }
 
         return $returnVariables;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function changedVariableNames(Node $node): array
+    {
+        $variables = [];
+        foreach ($node->getDescendantNodes(fn (Node $node) => !$node instanceof FunctionLike) as $descendant) {
+            $target = match (true) {
+                $descendant instanceof AssignmentExpression => $descendant->leftOperand,
+                $descendant instanceof BinaryExpression && in_array($descendant->operator->kind, self::COMPOUND_ASSIGNMENTS, true) => $descendant->leftOperand,
+                $descendant instanceof PrefixUpdateExpression => $descendant->operand,
+                $descendant instanceof PostfixUpdateExpression => $descendant->operand,
+                $descendant instanceof ForeachKey => $descendant->expression,
+                $descendant instanceof ForeachValue => $descendant->expression,
+                default => null,
+            };
+
+            while ($target instanceof SubscriptExpression) {
+                $target = $target->postfixExpression;
+            }
+
+            if ($target instanceof ParserVariable || $target instanceof ArrayCreationExpression || $target instanceof ListIntrinsicExpression) {
+                $variables = array_merge($variables, $this->extractVariableNamesFromNode($target, []));
+            }
+        }
+
+        return $variables;
     }
 
     private function removeIndentation(string $selection): string
@@ -362,20 +422,11 @@ class WorseExtractMethod implements ExtractMethod
 
     /**
      * @param array<string, Variable> $returnVariables
-     * @param list<string> $args
      */
-    private function addReturnAndGetAssignment(array $returnVariables, MethodBuilder $methodBuilder, array $args): ?string
+    private function addReturnAndGetAssignment(array $returnVariables, MethodBuilder $methodBuilder): ?string
     {
         $returnVariables = array_filter($returnVariables, function (Variable $variable) {
             return false === in_array($variable->name(), ['self', 'this']);
-        });
-
-        $returnVariables = array_filter($returnVariables, function (Variable $variable) use ($args) {
-            if ($variable->type()->isPrimitive()) {
-                return true;
-            }
-
-            return false === in_array('$' . $variable->name(), $args);
         });
 
         if ($returnVariables === []) {

@@ -1,0 +1,30 @@
+// File: source
+<?php
+
+class Foobar
+{
+    public function hello(int $count)
+    {
+<>        $count += 8;<>
+
+        return $count;
+    }
+}
+// File: expected
+<?php
+
+class Foobar
+{
+    public function hello(int $count)
+    {
+        $count = $this->newMethod($count);
+
+        return $count;
+    }
+
+    private function newMethod(int $count): int
+    {
+        $count += 8;
+        return $count;
+    }
+}

@@ -1,0 +1,36 @@
+// File: source
+<?php
+
+class Foobar
+{
+    public function hello(array $items, int $count)
+    {
+<>        foreach ($items as $item) {
+            $items[] = $item;
+            $count++;
+        }<>
+
+        return [$count, $items, $item];
+    }
+}
+// File: expected
+<?php
+
+class Foobar
+{
+    public function hello(array $items, int $count)
+    {
+        list($count, $items, $item) = $this->newMethod($items, $count);
+
+        return [$count, $items, $item];
+    }
+
+    private function newMethod(array $items, int $count): array
+    {
+        foreach ($items as $item) {
+            $items[] = $item;
+            $count++;
+        }
+        return [$count, $items, $item];
+    }
+}

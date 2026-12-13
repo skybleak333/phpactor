@@ -1,0 +1,30 @@
+// File: source
+<?php
+
+class Foobar
+{
+    public function hello(string $text)
+    {
+<>        preg_match('/a(.)/', $text, $matches);<>
+
+        return $matches[1];
+    }
+}
+// File: expected
+<?php
+
+class Foobar
+{
+    public function hello(string $text)
+    {
+        $matches = $this->newMethod($text);
+
+        return $matches[1];
+    }
+
+    private function newMethod(string $text)
+    {
+        preg_match('/a(.)/', $text, $matches);
+        return $matches;
+    }
+}
